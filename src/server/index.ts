@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +9,7 @@ import { isAllowedSitemapHost, readCsvEnv, readPositiveIntegerEnv } from './acce
 import { sanitizeCrawlOptions } from './crawlOptions.js';
 import { MAX_CRAWL_LIMITS } from './limits.js';
 import { crawlSitemap } from './sitemapCrawler.js';
+import { normalizeInitialSitemapUrl } from './urlUtils.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 4174);
@@ -40,7 +42,7 @@ app.use(
     origin: allowedOrigins.length > 0 ? allowedOrigins : false,
   }),
 );
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '16kb' }));
 
 app.post('/api/sitemap/crawl', async (request, response) => {
   const body = request.body as { url?: unknown; options?: unknown };
@@ -56,7 +58,7 @@ app.post('/api/sitemap/crawl', async (request, response) => {
     return;
   }
 
-  if (typeof body.url !== 'string' || body.url.trim().length === 0) {
+  if (typeof body?.url !== 'string' || body.url.trim().length === 0) {
     response.status(400).json({ error: 'A sitemap URL is required.' });
     return;
   }
@@ -68,10 +70,47 @@ app.post('/api/sitemap/crawl', async (request, response) => {
 
   activeCrawls += 1;
   activeCrawlsByIp.set(clientIp, (activeCrawlsByIp.get(clientIp) ?? 0) + 1);
+  const controller = new AbortController();
+  response.once('close', () => controller.abort());
   try {
-    const result = await crawlSitemap(body.url, sanitizeCrawlOptions(body.options));
-    response.json(result);
+    const url = normalizeInitialSitemapUrl(body.url);
+    const options = sanitizeCrawlOptions(body.options);
+    const { signal } = controller;
+    if (request.get('accept')?.includes('application/x-ndjson')) {
+      response.set({
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+      });
+      response.flushHeaders();
+      await crawlSitemap(url, options, {
+        signal,
+        async onEvent(event) {
+          if (signal.aborted) return;
+          if (!response.write(`${JSON.stringify(event)}\n`)) {
+            const stall = setTimeout(() => response.destroy(), MAX_CRAWL_LIMITS.requestTimeoutMs);
+            try {
+              await once(response, 'drain', { signal });
+            } catch {
+              controller.abort();
+            } finally {
+              clearTimeout(stall);
+            }
+          }
+        },
+      });
+      response.end();
+    } else {
+      // Bound the legacy, fully materialized JSON response independently.
+      options.maxUrls = Math.min(options.maxUrls ?? 10_000, 10_000);
+      options.maxTotalResponseBytes = Math.min(options.maxTotalResponseBytes ?? Infinity, 25 * 1024 * 1024);
+      response.json(await crawlSitemap(url, options, { signal }));
+    }
   } catch (error) {
+    if (response.headersSent || response.destroyed) {
+      response.end();
+      return;
+    }
     response.status(400).json({ error: error instanceof Error ? error.message : 'Unable to crawl sitemap.' });
   } finally {
     activeCrawls -= 1;

@@ -13,22 +13,13 @@ export type CrawlLimits = {
 };
 
 export const DEFAULT_CRAWL_LIMITS: CrawlLimits = {
-  maxDepth: 8,
-  maxSitemaps: 100,
-  maxUrls: 10_000,
-  requestTimeoutMs: 15_000,
-  maxCrawlDurationMs: 60_000,
-  maxResponseBytes: 10 * 1024 * 1024,
-  maxTotalResponseBytes: 25 * 1024 * 1024,
-  concurrency: 5,
-  maxRequestsPerSecond: 3,
-};
-
-export const MAX_CRAWL_LIMITS: CrawlLimits = {
   ...CONFIGURABLE_CRAWL_OPTION_MAXIMUMS,
   requestTimeoutMs: 15_000,
-  maxCrawlDurationMs: 60_000,
-  maxResponseBytes: 10 * 1024 * 1024,
-  maxTotalResponseBytes: 25 * 1024 * 1024,
-  concurrency: 5,
+  maxCrawlDurationMs: 180_000,
+  maxResponseBytes: 15 * 1024 * 1024,
+  maxTotalResponseBytes: 150 * 1024 * 1024,
+  concurrency: 3,
 };
+
+export const MAX_CRAWL_LIMITS = DEFAULT_CRAWL_LIMITS;
+export const MAX_FILE_ENTRIES = 50_000;

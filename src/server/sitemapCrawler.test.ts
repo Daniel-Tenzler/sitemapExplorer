@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SitemapCache } from './sitemapCache.js';
 
 import { crawlSitemap } from './sitemapCrawler.js';
 
@@ -102,26 +103,24 @@ describe('crawlSitemap', () => {
 
   it('reuses cached sitemap XML across crawls', async () => {
     const requestedUrls: string[] = [];
-    const cache = new Map<string, string>();
     const fetcher = async (url: string) => {
       requestedUrls.push(url);
       return fixtureFetcher(url);
     };
 
-    await crawlSitemap('https://example.com/root.xml', {}, { fetcher, fetchCache: cache });
-    await crawlSitemap('https://example.com/root.xml', {}, { fetcher, fetchCache: cache });
+    const cache = testCache(fetcher);
+    await Promise.all([1, 2].map(() => crawlSitemap('https://example.com/root.xml', {}, { cache })));
+    await crawlSitemap('https://example.com/root.xml', {}, { cache });
 
     expect(requestedUrls).toEqual(['https://example.com/root.xml', 'https://example.com/pages.xml']);
   });
 
   it('counts cached sitemap XML against the current crawl response budget', async () => {
-    const cache = new Map<string, string>();
     const fetcher = async (url: string) => fixtureFetcher(url);
-    const deps = { fetcher, fetchCache: cache };
+    const deps = { cache: testCache(fetcher) };
     const url = 'https://example.com/pages.xml';
 
     await crawlSitemap(url, {}, deps);
-    expect(cache.has(url)).toBe(true);
 
     const result = await crawlSitemap(url, { maxTotalResponseBytes: 32 }, deps);
     expect(result.root.error).toBe('Crawl response budget exceeded.');
@@ -129,28 +128,25 @@ describe('crawlSitemap', () => {
 
   it('evicts old sitemap XML entries from the fetch cache', async () => {
     const requestedUrls: string[] = [];
-    const cache = new Map<string, string>();
     const fetcher = async (url: string) => {
       requestedUrls.push(url);
       return '<urlset></urlset>';
     };
 
+    const cache = testCache(fetcher);
     for (let index = 0; index <= 500; index += 1) {
-      await crawlSitemap(`https://example.com/cache-${index}.xml`, { maxRequestsPerSecond: 1_000 }, { fetcher, fetchCache: cache });
+      await crawlSitemap(`https://example.com/cache-${index}.xml`, {}, { cache });
     }
-    await crawlSitemap('https://example.com/cache-0.xml', { maxRequestsPerSecond: 1_000 }, { fetcher, fetchCache: cache });
+    await crawlSitemap('https://example.com/cache-0.xml', {}, { cache });
 
-    expect(cache.size).toBeLessThanOrEqual(500);
     expect(requestedUrls.filter((url) => url === 'https://example.com/cache-0.xml')).toHaveLength(2);
   });
 
   it('stops crawls that exceed the crawl-wide deadline', async () => {
-    const cache = new Map<string, string>();
     const result = await crawlSitemap(
       'https://example.com/slow.xml',
       { maxCrawlDurationMs: 25 },
       {
-        fetchCache: cache,
         fetcher: async (_url, signal) => {
           await new Promise((resolve) => {
             signal?.addEventListener('abort', resolve, { once: true });
@@ -161,11 +157,17 @@ describe('crawlSitemap', () => {
     );
 
     expect(result.root.status).toBe('error');
-    expect(result.root.error).toBe('Request should have been aborted.');
+    expect(result.root.error).toBe('Crawl timeout.');
     expect(result.summary.durationMs).toBeLessThan(500);
-    expect(cache.size).toBe(0);
   });
 });
+
+function testCache(fetcher: (url: string) => Promise<string>) {
+  return new SitemapCache(async (url) => {
+    const data = Buffer.from(await fetcher(url));
+    return { headers: {}, redirected: false, chunks: (async function* () { yield data; })() };
+  });
+}
 
 async function fixtureFetcher(url: string): Promise<string> {
   const fixtures: Record<string, string> = {

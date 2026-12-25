@@ -23,7 +23,7 @@ describe('buildCrawlOptions', () => {
   });
 
   it('ignores advanced field values above supported limits', () => {
-    expect(buildCrawlOptions('standard', { maxDepth: '9', maxSitemaps: '101', maxUrls: '10001', maxRequestsPerSecond: '4' })).toEqual(
+    expect(buildCrawlOptions('standard', { maxDepth: '9', maxSitemaps: '251', maxUrls: '500001', maxRequestsPerSecond: '4' })).toEqual(
       CRAWL_PRESETS.standard.options,
     );
   });

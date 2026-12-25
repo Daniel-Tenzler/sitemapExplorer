@@ -6,6 +6,8 @@ import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 
 import { DEFAULT_CRAWL_LIMITS } from './limits.js';
+import { normalizeSitemapUrl } from './urlUtils.js';
+import type { createPacer } from './requestPacing.js';
 
 export type FetchSitemap = (url: string, signal?: AbortSignal) => Promise<string>;
 
@@ -22,56 +24,35 @@ type PinnedResponse = {
 
 const maxRedirects = 5;
 
-export async function fetchSitemap(url: string, signal?: AbortSignal): Promise<string> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), DEFAULT_CRAWL_LIMITS.requestTimeoutMs);
-  const abort = () => controller.abort();
-  signal?.addEventListener('abort', abort, { once: true });
+export type RequestContext = {
+  signal: AbortSignal;
+  pace: ReturnType<typeof createPacer>;
+  chargeWire: (bytes: number) => void;
+};
 
-  try {
-    const response = await fetchWithSafeRedirects(url, controller.signal);
-
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error(`Remote server returned HTTP ${response.status}.`);
-    }
-
-    const bytes = await readLimitedBody(response.body, DEFAULT_CRAWL_LIMITS.maxResponseBytes);
-    const contentType = headerValue(response.headers['content-type']);
-    const shouldTryGunzip = url.toLowerCase().endsWith('.gz') || contentType.includes('gzip') || hasGzipMagic(bytes);
-    const body = shouldTryGunzip && hasGzipMagic(bytes) ? await gunzipLimited(bytes, DEFAULT_CRAWL_LIMITS.maxResponseBytes) : bytes;
-
-    return new TextDecoder('utf-8').decode(body);
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('Fetch timeout.', { cause: error });
-    }
-
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener('abort', abort);
-  }
-}
-
-async function fetchWithSafeRedirects(url: string, signal: AbortSignal): Promise<PinnedResponse> {
-  let currentUrl = url;
+export async function openSitemap(url: string, context: RequestContext, validators: http.OutgoingHttpHeaders) {
+  let currentUrl = normalizeSitemapUrl(url);
 
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
+    context.signal.throwIfAborted();
     const pinnedUrl = await resolveSafeHttpUrl(currentUrl);
-
-    const response = await getPinned(pinnedUrl, signal);
-
-    if (!isRedirect(response.status)) {
-      return response;
+    await context.pace(currentUrl, context.signal);
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(DEFAULT_CRAWL_LIMITS.requestTimeoutMs)]);
+    const response = await getPinned(pinnedUrl, signal, redirectCount === 0 ? validators : {});
+    if (response.status >= 200 && response.status < 300) {
+      return { headers: response.headers, chunks: unpack(response.body, context.chargeWire), redirected: redirectCount > 0 };
     }
-
+    response.body.destroy();
+    if (response.status === 304 && !redirectCount) return null;
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      throw new Error(`Remote server returned HTTP ${response.status}.`);
+    }
     const location = headerValue(response.headers.location);
     if (!location) {
       throw new Error('Remote server returned a redirect without a location.');
     }
 
-    response.body.resume();
-    currentUrl = new URL(location, currentUrl).toString();
+    currentUrl = normalizeSitemapUrl(location, currentUrl);
   }
 
   throw new Error('Too many redirects.');
@@ -92,11 +73,7 @@ async function resolveSafeHttpUrl(value: string): Promise<PinnedUrl> {
   return { url, address: addresses[0].address };
 }
 
-function isRedirect(status: number): boolean {
-  return status >= 300 && status < 400;
-}
-
-function getPinned({ url, address }: PinnedUrl, signal: AbortSignal): Promise<PinnedResponse> {
+function getPinned({ url, address }: PinnedUrl, signal: AbortSignal, validators: http.OutgoingHttpHeaders): Promise<PinnedResponse> {
   const client = url.protocol === 'https:' ? https : http;
   const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
 
@@ -109,6 +86,7 @@ function getPinned({ url, address }: PinnedUrl, signal: AbortSignal): Promise<Pi
         path: `${url.pathname}${url.search}`,
         method: 'GET',
         headers: {
+          ...validators,
           accept: 'application/xml,text/xml,*/*',
           host: url.host,
         },
@@ -125,31 +103,37 @@ function getPinned({ url, address }: PinnedUrl, signal: AbortSignal): Promise<Pi
   });
 }
 
-async function readLimitedBody(stream: AsyncIterable<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  for await (const value of stream) {
-    total += value.byteLength;
-    if (total > maxBytes) {
-      throw new Error('Response too large.');
+// Peek at gzip magic even when the first two bytes arrive separately.
+// Both wire and decompressed sizes are limited as data arrives.
+export async function* unpack(body: Readable, charge: (bytes: number) => void, max = DEFAULT_CRAWL_LIMITS.maxResponseBytes) {
+  let wire = 0;
+  const iterator = body[Symbol.asyncIterator]();
+  async function read() {
+    const next = await iterator.next();
+    if (next.done) return null;
+    const value = next.value as Buffer;
+    charge(value.length);
+    if ((wire += value.length) > max) throw new Error('Response too large.');
+    return value;
+  }
+  try {
+    let first = await read();
+    if (!first) return;
+    if (first.length === 1) first = Buffer.concat([first, await read() ?? Buffer.alloc(0)]);
+    async function* raw(initial: Buffer) {
+      yield initial;
+      for (let part = await read(); part; part = await read()) yield part;
     }
-
-    chunks.push(value);
+    const input = raw(first);
+    const stream = hasGzipMagic(first) ? Readable.from(input).compose(createGunzip()) : input;
+    let decoded = 0;
+    for await (const chunk of stream) {
+      if ((decoded += chunk.length) > max) throw new Error('Response too large.');
+      yield chunk as Buffer;
+    }
+  } finally {
+    body.destroy();
   }
-
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return merged;
-}
-
-export async function gunzipLimited(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array> {
-  return readLimitedBody(Readable.from(bytes).pipe(createGunzip()), maxBytes);
 }
 
 function headerValue(value: string | string[] | undefined): string {

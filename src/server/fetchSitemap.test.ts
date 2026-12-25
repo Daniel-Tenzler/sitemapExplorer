@@ -1,8 +1,9 @@
 import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
 
-import { gunzipLimited, isBlockedAddress } from './fetchSitemap.js';
+import { unpack, isBlockedAddress } from './fetchSitemap.js';
 
 describe('fetchSitemap safety helpers', () => {
   it('blocks private, loopback, metadata, mapped, and documentation addresses', () => {
@@ -24,6 +25,17 @@ describe('fetchSitemap safety helpers', () => {
   it('enforces decompressed gzip size while streaming', async () => {
     const compressed = gzipSync('x'.repeat(128));
 
-    await expect(gunzipLimited(compressed, 32)).rejects.toThrow('Response too large.');
+    const stream = unpack(Readable.from([compressed]), () => {}, 32);
+    await expect(stream.next()).rejects.toThrow('Response too large.');
+  });
+
+  it('recognizes split gzip headers and counts all wire bytes', async () => {
+    const compressed = gzipSync('hello');
+    let bytes = 0;
+    const body = Readable.from([compressed.subarray(0, 1), compressed.subarray(1)]);
+    const chunks = [];
+    for await (const part of unpack(body, (size) => { bytes += size; })) chunks.push(part);
+    expect(Buffer.concat(chunks).toString()).toBe('hello');
+    expect(bytes).toBe(compressed.length);
   });
 });

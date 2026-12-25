@@ -26,17 +26,17 @@ describe('sanitizeCrawlOptions', () => {
         maxSitemaps: 5_001,
         maxUrls: 500_001,
         maxRequestsPerSecond: 21,
-        maxCrawlDurationMs: 120_000,
-        maxTotalResponseBytes: 50 * 1024 * 1024,
+        maxCrawlDurationMs: 200_000,
+        maxTotalResponseBytes: 200 * 1024 * 1024,
         concurrency: 10,
       }),
     ).toEqual({
       maxDepth: 8,
-      maxSitemaps: 100,
-      maxUrls: 10_000,
+      maxSitemaps: 250,
+      maxUrls: 500_000,
       maxRequestsPerSecond: 3,
-      maxCrawlDurationMs: 60_000,
-      maxTotalResponseBytes: 25 * 1024 * 1024,
+      maxCrawlDurationMs: 180_000,
+      maxTotalResponseBytes: 150 * 1024 * 1024,
     });
   });
 });

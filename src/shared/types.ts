@@ -30,7 +30,14 @@ export type CrawlSummary = {
   urlsDiscovered: number;
   errors: number;
   durationMs: number;
+  complete: boolean;
 };
+
+export type CrawlEvent =
+  | { type: 'sitemap'; url: string; parent?: string; status: SitemapNodeStatus }
+  | { type: 'urls'; source: string; entries: UrlNode[] }
+  | { type: 'issue'; error: CrawlError }
+  | { type: 'done'; summary: CrawlSummary };
 
 export type CrawlOptions = {
   maxDepth?: number;
@@ -43,8 +50,8 @@ export type CrawlOptions = {
 
 export const CONFIGURABLE_CRAWL_OPTION_MAXIMUMS = {
   maxDepth: 8,
-  maxSitemaps: 100,
-  maxUrls: 10_000,
+  maxSitemaps: 250,
+  maxUrls: 500_000,
   maxRequestsPerSecond: 3,
 };
 

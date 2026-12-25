@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="428" height="180" viewBox="0 0 428 180" fill="none">
+  <defs>
+    <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r="1" fill="#adbfba"/></pattern>
+    <radialGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="mask"><ellipse cx="214" cy="90" rx="220" ry="110" fill="url(#fade)"/></mask>
+    <g id="file">
+      <rect x="-24" y="-19" width="48" height="44" rx="11" fill="#dbe8e0"/>
+      <rect x="-24" y="-22" width="48" height="44" rx="11" fill="#fff" stroke="#99b7aa"/>
+      <path d="M-7-10H2L8-4V9Q8 11 6 11H-7Q-9 11-9 9V-8Q-9-10-7-10ZM2-10V-4H8M-5 1H3M-5 5H1" stroke="#517b6d" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="428" height="180" fill="url(#grid)" mask="url(#mask)"/>
+  <g stroke="#77a993" stroke-width="1.6">
+    <path d="M214 50V109M78 116V95Q78 77 96 77H332Q350 77 350 95V116"/>
+    <path d="M146 116V92Q146 77 161 77M282 116V92Q282 77 267 77"/>
+  </g>
+  <circle cx="214" cy="77" r="4" fill="#177957" stroke="#f5f9f6" stroke-width="2"/>
+  <rect x="177" y="12" width="74" height="44" rx="12" fill="#0c523e"/>
+  <rect x="177" y="9" width="74" height="44" rx="12" fill="#13815c"/>
+  <path d="M204 24L196 31L204 38M224 24L232 31L224 38M217 21L211 41" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <use href="#file" x="78" y="125"/><use href="#file" x="146" y="125"/><use href="#file" x="214" y="125"/>
+  <use href="#file" x="350" y="125"/>
+  <circle cx="282" cy="124" r="32" fill="#cef5cd" stroke="#145b46" stroke-width="4"/>
+  <path d="M273 110H285L293 118V136Q293 139 290 139H273Q270 139 270 136V113Q270 110 273 110ZM285 110V118H293M276 125H287M276 131H284" stroke="#145b46" stroke-width="2" fill="white" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M306 147L328 169" stroke="#145b46" stroke-width="10" stroke-linecap="round"/>
+  <path d="M311 149L314 152" stroke="#d3f0d7" stroke-width="2"/>
+  <path d="M319 43V55M313 49H325M101 26V34M97 30H105" stroke="#75b59b" stroke-width="2" stroke-linecap="round"/>
+</svg>

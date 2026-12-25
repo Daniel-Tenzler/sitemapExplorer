@@ -1,114 +1,72 @@
-import { FormEvent, useState } from 'react';
-
-import type { CrawlOptions } from '../../shared/types.js';
-import { CONFIGURABLE_CRAWL_OPTION_MAXIMUMS } from '../../shared/types.js';
+import { useState } from 'react';
+import { ArrowRight, Globe2, SlidersHorizontal, Square } from 'lucide-react';
+import { CONFIGURABLE_CRAWL_OPTION_MAXIMUMS, type CrawlOptions } from '../../shared/types.js';
 import { CRAWL_PRESETS, type AdvancedCrawlFields, type CrawlPresetId, buildCrawlOptions } from '../crawlOptions.js';
 
-type SitemapFormProps = {
-  isLoading: boolean;
+const labels: AdvancedCrawlFields = {
+  maxDepth: 'Depth', maxSitemaps: 'Sitemaps', maxUrls: 'URLs', maxRequestsPerSecond: 'Requests / sec',
+};
+
+type Props = {
+  url: string;
+  setUrl: (url: string) => void;
+  running: boolean;
+  idle: boolean;
+  stop: () => void;
   onSubmit: (url: string, options: CrawlOptions) => void;
 };
 
-function createEmptyAdvancedFields(): AdvancedCrawlFields {
-  return {
-    maxDepth: '',
-    maxSitemaps: '',
-    maxUrls: '',
-    maxRequestsPerSecond: '',
-  };
-}
-
-const advancedFieldLabels: AdvancedCrawlFields = {
-  maxDepth: 'Max depth',
-  maxSitemaps: 'Max sitemaps',
-  maxUrls: 'Max URLs',
-  maxRequestsPerSecond: 'Requests / sec',
-};
-
-export function SitemapForm({ isLoading, onSubmit }: SitemapFormProps) {
-  const [url, setUrl] = useState('');
-  const [presetId, setPresetId] = useState<CrawlPresetId>('standard');
-  const [advancedFields, setAdvancedFields] = useState<AdvancedCrawlFields>(() => createEmptyAdvancedFields());
-  const [validationError, setValidationError] = useState<string | null>(null);
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedUrl = url.trim();
-
-    try {
-      const parsed = new URL(trimmedUrl);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error('Only HTTP and HTTPS URLs are supported.');
-      }
-    } catch {
-      setValidationError('Enter a valid http or https sitemap URL.');
-      return;
-    }
-
-    setValidationError(null);
-    onSubmit(trimmedUrl, buildCrawlOptions(presetId, advancedFields));
-  }
+export function SitemapForm({ url, setUrl, running, idle, stop, onSubmit }: Props) {
+  const [preset, setPreset] = useState<CrawlPresetId>('deep');
+  const [fields, setFields] = useState<Partial<AdvancedCrawlFields>>({});
+  const [advanced, setAdvanced] = useState(false);
+  const [error, setError] = useState('');
 
   return (
-    <form className="sitemap-form" onSubmit={handleSubmit}>
-      <label htmlFor="sitemap-url">Sitemap URL</label>
-      <div className="form-row">
-        <input
-          id="sitemap-url"
-          type="url"
-          placeholder="https://example.com/sitemap.xml"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          disabled={isLoading}
-          required
-        />
-        <button type="submit" disabled={isLoading}>
-          {isLoading ? 'Crawling' : 'Explore'}
-        </button>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      const value = url.trim();
+      if (running) return;
+      if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+        setError('Enter an HTTP or HTTPS sitemap URL.');
+        return;
+      }
+      setError('');
+      setAdvanced(false);
+      onSubmit(value, buildCrawlOptions(preset, fields));
+    }}>
+      <div className="address">
+        <Globe2 size={21} />
+        <input aria-label="Sitemap URL" placeholder="https://example.com/sitemap.xml" type="url" required
+          maxLength={4096} value={url} onChange={(e) => setUrl(e.target.value)} disabled={running} />
+        {running
+          ? <button type="button" className="primary stop" key="stop" onClick={stop}><Square size={14} fill="currentColor" /> Stop</button>
+          : <button type="submit" className="primary" key="explore">Explore <ArrowRight size={18} /></button>}
       </div>
-      <fieldset className="crawl-presets" disabled={isLoading}>
-        <legend>Crawl profile</legend>
-        <div className="preset-grid">
-          {Object.entries(CRAWL_PRESETS).map(([id, preset]) => (
-            <label className={`preset-option${presetId === id ? ' is-selected' : ''}`} key={id}>
-              <input
-                type="radio"
-                name="crawl-preset"
-                value={id}
-                checked={presetId === id}
-                onChange={() => {
-                  setPresetId(id as CrawlPresetId);
-                  setAdvancedFields(createEmptyAdvancedFields());
-                }}
-              />
-              <span>{preset.label}</span>
-              <small>{preset.description}</small>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <details className="advanced-crawl-options">
-        <summary>Advanced crawl limits</summary>
-        <div className="advanced-grid">
-          {(Object.keys(advancedFieldLabels) as Array<keyof AdvancedCrawlFields>).map((key) => (
-            <label key={key}>
-              <span>{advancedFieldLabels[key]}</span>
-              <input
-                type="number"
-                min="1"
-                max={CONFIGURABLE_CRAWL_OPTION_MAXIMUMS[key]}
-                step="1"
-                inputMode="numeric"
-                placeholder={CRAWL_PRESETS[presetId].options[key].toLocaleString()}
-                value={advancedFields[key]}
-                onChange={(event) => setAdvancedFields((current) => ({ ...current, [key]: event.target.value }))}
-                disabled={isLoading}
-              />
-            </label>
-          ))}
-        </div>
-      </details>
-      {validationError ? <p className="field-error">{validationError}</p> : null}
+      {error && <p role="alert">{error}</p>}
+      <div className="form-meta">
+        {idle && <span>Try <button type="button" className="example"
+          onClick={() => setUrl('https://handwerk.check24.de/sitemap.xml')}>handwerk.check24.de</button></span>}
+        <button type="button" aria-expanded={advanced} className="subtle" disabled={running}
+          onClick={() => setAdvanced(!advanced)}><SlidersHorizontal /> Crawl settings</button>
+      </div>
+      {advanced && <fieldset className="options">
+        <label>Profile
+          <select value={preset} onChange={(event) => {
+            setPreset(event.target.value as CrawlPresetId);
+            setFields({});
+          }}>
+            {Object.entries(CRAWL_PRESETS).map(([id, value]) => <option key={id} value={id}>{value.label}</option>)}
+          </select>
+        </label>
+        {(Object.keys(labels) as Array<keyof AdvancedCrawlFields>).map((key) => (
+          <label key={key}>{labels[key]}
+            <input type="number" min={1} max={CONFIGURABLE_CRAWL_OPTION_MAXIMUMS[key]} step={1}
+              placeholder={String(CRAWL_PRESETS[preset].options[key])} value={fields[key] ?? ''}
+              onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />
+          </label>
+        ))}
+      </fieldset>}
     </form>
   );
 }

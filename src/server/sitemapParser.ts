@@ -1,152 +1,81 @@
-import { XMLParser } from 'fast-xml-parser';
+import { SaxesParser } from 'saxes';
+import { MAX_FILE_ENTRIES } from './limits.js';
 
-import type { CrawlLimits } from './limits.js';
+type Entry = { loc: string; lastmod?: string; changefreq?: string; priority?: string };
+type ParseLimits = { maxUrls: number; maxSitemaps: number };
 
-export type ParsedSitemap =
-  | {
-      kind: 'sitemapindex';
-      sitemaps: Array<{ loc: string; lastmod?: string }>;
-    }
-  | {
-      kind: 'urlset';
-      urls: Array<{ loc: string; lastmod?: string; changefreq?: string; priority?: string }>;
-    };
-
-type ParseLimits = Pick<CrawlLimits, 'maxSitemaps' | 'maxUrls'>;
-
-const parser = new XMLParser({
-  ignoreAttributes: false,
-  ignoreDeclaration: true,
-  ignorePiTags: true,
-  removeNSPrefix: true,
-  trimValues: true,
-});
-
-export function parseSitemapXml(xml: string, sourceUrl: string, limits?: ParseLimits): ParsedSitemap {
-  let parsed: unknown;
-
-  assertWithinParseLimits(xml, limits);
-
-  try {
-    parsed = parser.parse(xml);
-  } catch (error) {
-    throw new Error(`Invalid XML: ${error instanceof Error ? error.message : 'Unable to parse document.'}`, { cause: error });
-  }
-
-  if (!isRecord(parsed)) {
-    throw new Error('Invalid XML: document did not contain an object root.');
-  }
-
-  if ('sitemapindex' in parsed) {
-    const root = parsed.sitemapindex;
-    if (!isRecord(root)) {
-      throw new Error('Invalid sitemap index format.');
-    }
-
-    return {
-      kind: 'sitemapindex',
-      sitemaps: asArray(root.sitemap)
-        .map((entry) => readLocEntry(entry, sourceUrl))
-        .filter((entry) => entry.loc.length > 0),
-    };
-  }
-
-  if ('urlset' in parsed) {
-    const root = parsed.urlset;
-    if (!isRecord(root)) {
-      throw new Error('Invalid URL set format.');
-    }
-
-    return {
-      kind: 'urlset',
-      urls: asArray(root.url)
-        .map((entry) => readLocEntry(entry, sourceUrl))
-        .filter((entry) => entry.loc.length > 0),
-    };
-  }
-
-  throw new Error('XML is neither a sitemapindex nor a urlset.');
-}
-
-function assertWithinParseLimits(xml: string, limits?: ParseLimits): void {
-  if (!limits) {
-    return;
-  }
-
-  const urlEntries = countOpeningTags(xml, 'url');
-  if (urlEntries > limits.maxUrls) {
-    throw new Error('Sitemap contains more URL entries than the configured limit.');
-  }
-
-  const sitemapEntries = countOpeningTags(xml, 'sitemap');
-  if (sitemapEntries > limits.maxSitemaps) {
-    throw new Error('Sitemap contains more sitemap entries than the configured limit.');
-  }
-}
-
-function countOpeningTags(xml: string, tagName: string): number {
-  const pattern = new RegExp(`<\\s*(?:[\\w.-]+:)?${tagName}(?:\\s|>)`, 'gi');
+// Keep only the current field and the entries from the last input chunk.
+export function createSitemapParser(source: string, limits: ParseLimits = {
+  maxUrls: MAX_FILE_ENTRIES, maxSitemaps: MAX_FILE_ENTRIES,
+}) {
+  const parser = new SaxesParser();
+  let kind: 'urlset' | 'sitemapindex';
+  let depth = 0;
   let count = 0;
+  let invalid = 0;
+  let entry: Entry | undefined;
+  let field: keyof Entry | undefined;
+  let text = '';
+  let entries: Entry[] = [];
 
-  while (pattern.exec(xml)) {
-    count += 1;
+  parser.on('doctype', () => { throw new Error('XML document types are not supported.'); });
+  parser.on('opentag', (tag) => {
+    const name = tag.name.split(':').pop();
+    if (++depth > 32) throw new Error('XML nesting is too deep.');
+    if (depth === 1) {
+      if (name !== 'sitemapindex' && name !== 'urlset') {
+        throw new Error('XML is neither a sitemapindex nor a urlset.');
+      }
+      kind = name;
+    } else if (depth === 2 && name === (kind === 'urlset' ? 'url' : 'sitemap')) {
+      const pages = kind === 'urlset';
+      if (++count > (pages ? limits.maxUrls : limits.maxSitemaps)) {
+        throw new Error(`Sitemap contains more ${pages ? 'URL' : 'sitemap'} entries than the configured limit.`);
+      }
+      entry = { loc: '' };
+    } else if (depth === 3 && entry &&
+      (name === 'loc' || name === 'lastmod' || name === 'changefreq' || name === 'priority')) {
+      field = name;
+      text = '';
+    }
+  });
+  function append(value: string) {
+    if (field && depth === 3) {
+      text += value;
+      if (text.length > 4096) throw new Error('Sitemap field too long.');
+    }
   }
-
-  return count;
-}
-
-function readLocEntry(entry: unknown, sourceUrl: string) {
-  if (!isRecord(entry)) {
-    return { loc: '' };
-  }
-
-  const rawLoc = asText(entry.loc);
-  if (!rawLoc) {
-    return { loc: '' };
-  }
-
-  const loc = normalizeHttpUrl(rawLoc, sourceUrl);
-  if (!loc) {
-    return { loc: '' };
-  }
-
-  return {
-    loc,
-    lastmod: asText(entry.lastmod),
-    changefreq: asText(entry.changefreq),
-    priority: asText(entry.priority),
+  parser.on('text', append);
+  parser.on('cdata', append);
+  parser.on('closetag', () => {
+    if (depth === 3 && entry && field) {
+      entry[field] = text.trim();
+      field = undefined;
+    }
+    if (depth === 2 && entry) {
+      const url = entry.loc && URL.canParse(entry.loc, source) && new URL(entry.loc, source);
+      if (url && /^https?:$/.test(url.protocol) && !url.username && !url.password && url.href.length <= 4096) {
+        entry.loc = url.href;
+        entries.push(entry);
+      } else {
+        invalid++;
+      }
+      entry = undefined;
+    }
+    depth--;
+  });
+  return (chunk: string | null) => {
+    parser.write(chunk);
+    const batch = { kind, entries, invalid };
+    entries = [];
+    invalid = 0;
+    return batch;
   };
 }
 
-function asArray(value: unknown): unknown[] {
-  if (Array.isArray(value)) {
-    return value;
-  }
-
-  return value === undefined ? [] : [value];
-}
-
-function asText(value: unknown): string | undefined {
-  if (typeof value === 'string' || typeof value === 'number') {
-    return String(value).trim();
-  }
-
-  return undefined;
-}
-
-function normalizeHttpUrl(value: string, sourceUrl: string): string | null {
-  try {
-    const url = new URL(value, sourceUrl);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      return null;
-    }
-
-    return url.toString();
-  } catch {
-    return null;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+export function parseSitemapXml(xml: string, source: string, limits?: ParseLimits) {
+  const write = createSitemapParser(source, limits);
+  const { kind, entries } = write(xml);
+  write(null);
+  return kind === 'urlset' ? { kind, urls: entries } : { kind, sitemaps: entries };
 }

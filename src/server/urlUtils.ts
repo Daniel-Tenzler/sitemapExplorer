@@ -4,6 +4,12 @@ export function normalizeSitemapUrl(value: string, baseUrl?: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('Only http and https sitemap URLs are supported.');
   }
+  if (url.username || url.password || url.port || url.href.length > 4096) {
+    throw new Error('Use a sitemap URL without credentials and with the default HTTP or HTTPS port.');
+  }
+  if (baseUrl && url.hostname !== new URL(baseUrl).hostname) {
+    throw new Error('Sitemaps and redirects must stay on the original hostname.');
+  }
 
   url.hash = '';
   return url.toString();

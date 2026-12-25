@@ -1,309 +1,186 @@
-import type { CrawlError, CrawlOptions, CrawlResult, SitemapNode, TreeNode, UrlNode } from '../shared/types.js';
-
+import { setImmediate } from 'node:timers/promises';
+import type { CrawlError, CrawlEvent, CrawlOptions, CrawlResult, SitemapNode, UrlNode } from '../shared/types.js';
+import type { FetchSitemap } from './fetchSitemap.js';
 import { DEFAULT_CRAWL_LIMITS } from './limits.js';
-import { fetchSitemap, type FetchSitemap } from './fetchSitemap.js';
-import { parseSitemapXml } from './sitemapParser.js';
+import { createPacer } from './requestPacing.js';
+import { SitemapCache } from './sitemapCache.js';
+import { createSitemapParser } from './sitemapParser.js';
 import { normalizeInitialSitemapUrl, normalizeSitemapUrl } from './urlUtils.js';
 
 type CrawlDeps = {
+  signal?: AbortSignal;
+  onEvent?: (event: CrawlEvent) => Promise<void> | void;
   fetcher?: FetchSitemap;
-  fetchCache?: SitemapFetchCache;
+  cache?: SitemapCache;
 };
-
-type SitemapFetchCache = Map<string, string>;
-
-const FETCH_CACHE_MAX_ENTRIES = 500;
-const FETCH_CACHE_MAX_BYTES = DEFAULT_CRAWL_LIMITS.maxTotalResponseBytes;
-const defaultFetchCache: SitemapFetchCache = new Map();
-
-type CrawlState = {
-  visitedSitemaps: Set<string>;
-  sitemapCount: number;
-  urlCount: number;
-  responseBytes: number;
-  errors: CrawlError[];
-  limits: typeof DEFAULT_CRAWL_LIMITS;
-  fetcher: FetchSitemap;
-  signal: AbortSignal;
-};
+type Job = { node: SitemapNode; depth: number; parent?: string };
+const cache = new SitemapCache();
 
 export async function crawlSitemap(url: string, options: CrawlOptions = {}, deps: CrawlDeps = {}): Promise<CrawlResult> {
   const startedAt = Date.now();
   const rootUrl = normalizeInitialSitemapUrl(url);
   const limits = { ...DEFAULT_CRAWL_LIMITS, ...options };
-  const baseFetcher = deps.fetcher ?? fetchSitemap;
-  const cache = deps.fetchCache ?? (deps.fetcher ? undefined : defaultFetchCache);
-  const rateLimitedFetcher = createRateLimitedFetcher(baseFetcher, limits.maxRequestsPerSecond);
   const controller = new AbortController();
-  const crawlTimeout = setTimeout(() => controller.abort(), limits.maxCrawlDurationMs);
-  const state: CrawlState = {
-    visitedSitemaps: new Set(),
-    sitemapCount: 0,
-    urlCount: 0,
-    responseBytes: 0,
-    errors: [],
-    limits,
-    fetcher: cache ? createCachedFetcher(rateLimitedFetcher, cache) : rateLimitedFetcher,
-    signal: controller.signal,
+  const signal = deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal;
+  const timeout = setTimeout(() => controller.abort(new Error('Crawl timeout.')), limits.maxCrawlDurationMs);
+  const pace = createPacer(limits.maxRequestsPerSecond, !deps.fetcher);
+  const visited = new Set([rootUrl]);
+  const root: SitemapNode = { type: 'sitemap', url: rootUrl, status: 'pending', children: [] };
+  const jobs: Job[] = [{ node: root, depth: 0 }];
+  const errors: CrawlError[] = [];
+  let issueCount = 0;
+  let incomplete = false;
+  let urlCount = 0;
+  let wireBytes = 0;
+  let decodedBytes = 0;
+  let urlBytes = 0;
+
+  function checkBudget(bytes: number) {
+    if (bytes > limits.maxTotalResponseBytes) {
+      const error = new Error('Crawl response budget exceeded.');
+      controller.abort(error);
+      throw error;
+    }
+  }
+  const context = {
+    signal, pace,
+    chargeWire: (bytes: number) => checkBudget(wireBytes += bytes),
   };
-
-  try {
-    const root = await crawlSitemapNode(rootUrl, 0, state);
-
-    return {
-      root,
-      summary: {
-        rootUrl,
-        sitemapsDiscovered: state.sitemapCount,
-        urlsDiscovered: state.urlCount,
-        errors: state.errors.length,
-        durationMs: Date.now() - startedAt,
-      },
-      errors: state.errors,
-    };
-  } finally {
-    clearTimeout(crawlTimeout);
+  async function* download(target: string) {
+    if (deps.fetcher) {
+      await pace(target, signal);
+      yield Buffer.from(await deps.fetcher(target, signal));
+    } else {
+      yield* (deps.cache ?? cache).read(target, context);
+    }
   }
-}
-
-async function crawlSitemapNode(url: string, depth: number, state: CrawlState): Promise<SitemapNode> {
-  const node: SitemapNode = {
-    type: 'sitemap',
-    url,
-    status: 'pending',
-    children: [],
-  };
-
-  if (depth > state.limits.maxDepth) {
-    return markSkipped(node, state, 'Maximum sitemap depth exceeded.', 'LIMIT_DEPTH');
+  async function issue(target: string, message: string, code?: string) {
+    if (code !== 'DUPLICATE_SITEMAP') incomplete = true;
+    issueCount++;
+    // A wide index must not produce an unbounded error response.
+    if (errors.length >= 250) return;
+    const error = { url: target, message, code };
+    errors.push(error);
+    await deps.onEvent?.({ type: 'issue', error });
   }
-
-  if (state.visitedSitemaps.has(url)) {
-    return markSkipped(node, state, 'Duplicate or cyclic sitemap reference skipped.', 'DUPLICATE_SITEMAP');
+  function announce({ node, parent }: Job) {
+    return deps.onEvent?.({ type: 'sitemap', url: node.url, status: node.status, parent });
   }
-
-  if (state.sitemapCount >= state.limits.maxSitemaps) {
-    return markSkipped(node, state, 'Maximum sitemap count exceeded.', 'LIMIT_SITEMAPS');
+  async function schedule(loc: string, { node, depth }: Job) {
+    let target: string;
+    try {
+      target = normalizeSitemapUrl(loc, node.url);
+    } catch (error) {
+      return issue(loc, (error as Error).message, 'INVALID_URL');
+    }
+    if (visited.has(target)) return issue(target, 'Duplicate or cyclic sitemap reference skipped.', 'DUPLICATE_SITEMAP');
+    if (depth >= limits.maxDepth) return issue(target, 'Maximum sitemap depth exceeded.', 'LIMIT_DEPTH');
+    if (visited.size >= limits.maxSitemaps) return issue(target, 'Maximum sitemap count exceeded.', 'LIMIT_SITEMAPS');
+    visited.add(target);
+    const child: SitemapNode = { type: 'sitemap', url: target, status: 'pending', children: [] };
+    node.children.push(child);
+    const job = { node: child, depth: depth + 1, parent: node.url };
+    jobs.push(job);
+    await announce(job);
   }
 
-  state.visitedSitemaps.add(url);
-  state.sitemapCount += 1;
-
-  try {
-    assertCrawlActive(state.signal);
-    const xml = await state.fetcher(url, state.signal);
-    assertCrawlActive(state.signal);
-    trackResponseBytes(xml, state);
-    const parsed = parseSitemapXml(xml, url, DEFAULT_CRAWL_LIMITS);
-
-    if (parsed.kind === 'urlset') {
-      node.children = parsed.urls.map((entry) => toUrlNode(entry, state)).filter((child): child is UrlNode => child !== null);
+  async function run(job: Job) {
+    const { node } = job;
+    const write = createSitemapParser(node.url);
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let invalid = 0;
+    async function consume(text: string | null) {
+      signal.throwIfAborted();
+      const batch = write(text);
+      invalid += batch.invalid;
+      const entries: UrlNode[] = [];
+      let limitError: string | undefined;
+      for (const { loc, ...metadata } of batch.entries) {
+        // Some publishers use a urlset as an index. Never probe arbitrary pages.
+        if (batch.kind === 'sitemapindex' || /\/sitemap(?:\d+|[-._][^/]*)?\.xml(?:\.gz)?$/i.test(new URL(loc).pathname)) {
+          await schedule(loc, job);
+        } else {
+          if (urlCount >= limits.maxUrls) {
+            limitError = 'Maximum URL count exceeded.';
+            break;
+          }
+          // Relative paths may expand substantially when resolved.
+          urlBytes += Buffer.byteLength(loc);
+          if (urlBytes > limits.maxTotalResponseBytes) {
+            limitError = 'Crawl response budget exceeded.';
+            break;
+          }
+          urlCount++;
+          entries.push({ type: 'url', url: loc, ...metadata });
+        }
+      }
+      if (entries.length) {
+        if (deps.onEvent) await deps.onEvent({ type: 'urls', source: node.url, entries });
+        else node.children.push(...entries);
+      }
+      if (limitError) {
+        controller.abort(new Error(limitError));
+        signal.throwIfAborted();
+      }
+    }
+    try {
+      signal.throwIfAborted();
+      if (urlCount >= limits.maxUrls) {
+        controller.abort(new Error('Maximum URL count exceeded.'));
+        signal.throwIfAborted();
+      }
+      let sinceYield = 0;
+      for await (const chunk of download(node.url)) {
+        checkBudget(decodedBytes += chunk.byteLength);
+        for (let i = 0; i < chunk.length; i += 32_768) {
+          const part = chunk.subarray(i, i + 32_768);
+          await consume(decoder.decode(part, { stream: true }));
+          sinceYield += part.length;
+          if (sinceYield >= 131_072) {
+            await setImmediate();
+            sinceYield = 0;
+          }
+        }
+      }
+      await consume(decoder.decode());
+      await consume(null);
+      if (invalid) await issue(node.url, `${invalid} missing or invalid URL entries skipped.`, 'INVALID_URL');
       node.status = 'success';
-      return node;
+    } catch (error) {
+      node.status = 'error';
+      const message: string = controller.signal.reason?.message ?? (error instanceof Error ? error.message : 'Crawl failed.');
+      node.error = message;
+      const code = urlCount >= limits.maxUrls ? 'LIMIT_URLS' : undefined;
+      await issue(node.url, message, code);
     }
+    await announce(job);
+  }
 
-    const childUrls = parsed.sitemaps.map((entry) => entry.loc);
-    node.children = await mapWithConcurrency(childUrls, state.limits.concurrency, async (childUrl) => {
-      if (state.sitemapCount >= state.limits.maxSitemaps) {
-        return markSkippedUrl(childUrl, state, 'Maximum sitemap count exceeded.', 'LIMIT_SITEMAPS');
+  try {
+    await announce(jobs[0]);
+    // Breadth-first traversal with one worker pool across all nested indexes.
+    let cursor = 0;
+    while (cursor < jobs.length && !signal.aborted) {
+      const end = jobs.length;
+      async function worker() {
+        while (cursor < end && !signal.aborted) await run(jobs[cursor++]);
       }
-
-      if (state.urlCount >= state.limits.maxUrls) {
-        return markSkippedUrl(childUrl, state, 'Maximum URL count exceeded.', 'LIMIT_URLS');
+      await Promise.all(Array.from({ length: Math.min(limits.concurrency, end - cursor) }, worker));
+    }
+    if (signal.aborted) {
+      if (!incomplete) await issue(rootUrl, signal.reason.message ?? 'Crawl interrupted.');
+      for (const job of jobs.slice(cursor)) {
+        job.node.status = 'skipped';
+        await announce(job);
       }
-
-      let normalizedChildUrl: string;
-
-      try {
-        normalizedChildUrl = normalizeSitemapUrl(childUrl, url);
-      } catch (error) {
-        return errorNode(childUrl, state, errorMessage(error), 'INVALID_URL');
-      }
-
-      return crawlSitemapNode(normalizedChildUrl, depth + 1, state);
-    });
-
-    node.status = 'success';
-    return node;
-  } catch (error) {
-    node.status = 'error';
-    node.error = errorMessage(error);
-    state.errors.push({ url, message: node.error });
-    return node;
-  }
-}
-
-function toUrlNode(entry: { loc: string; lastmod?: string; changefreq?: string; priority?: string }, state: CrawlState): UrlNode | null {
-  if (state.urlCount >= state.limits.maxUrls) {
-    state.errors.push({ url: entry.loc, message: 'Maximum URL count exceeded.', code: 'LIMIT_URLS' });
-    return null;
-  }
-
-  state.urlCount += 1;
-  return {
-    type: 'url',
-    url: entry.loc,
-    lastmod: entry.lastmod,
-    changefreq: entry.changefreq,
-    priority: entry.priority,
-  };
-}
-
-function markSkipped(node: SitemapNode, state: CrawlState, message: string, code: string): SitemapNode {
-  node.status = 'skipped';
-  node.error = message;
-  state.errors.push({ url: node.url, message, code });
-  return node;
-}
-
-function markSkippedUrl(url: string, state: CrawlState, message: string, code: string): SitemapNode {
-  state.errors.push({ url, message, code });
-  return {
-    type: 'sitemap',
-    url,
-    status: 'skipped',
-    children: [],
-    error: message,
-  };
-}
-
-function errorNode(url: string, state: CrawlState, message: string, code: string): SitemapNode {
-  state.errors.push({ url, message, code });
-  return {
-    type: 'sitemap',
-    url,
-    status: 'error',
-    children: [],
-    error: message,
-  };
-}
-
-async function mapWithConcurrency<T, R>(items: T[], concurrency: number, mapper: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function worker() {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      results[currentIndex] = await mapper(items[currentIndex]);
     }
+    const summary = {
+      rootUrl, sitemapsDiscovered: visited.size, urlsDiscovered: urlCount, errors: issueCount,
+      durationMs: Date.now() - startedAt, complete: !incomplete && !signal.aborted,
+    };
+    await deps.onEvent?.({ type: 'done', summary });
+    return { root, summary, errors };
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
-  await Promise.all(workers);
-  return results;
-}
-
-function createRateLimitedFetcher(fetcher: FetchSitemap, maxRequestsPerSecond: number): FetchSitemap {
-  const maxTokens = Math.max(1, maxRequestsPerSecond);
-  const refillMs = 1_000;
-  let tokens = maxTokens;
-  let lastRefill = Date.now();
-  let queue = Promise.resolve();
-
-  return async (url, signal) => {
-    queue = queue.then(async () => {
-      if (signal) {
-        assertCrawlActive(signal);
-      }
-      await waitForToken(signal);
-    });
-
-    await queue;
-    if (signal) {
-      assertCrawlActive(signal);
-    }
-    return fetcher(url, signal);
-  };
-
-  async function waitForToken(signal?: AbortSignal): Promise<void> {
-    refillTokens();
-
-    while (tokens <= 0) {
-      await delay(Math.max(0, refillMs - (Date.now() - lastRefill)));
-      if (signal) {
-        assertCrawlActive(signal);
-      }
-      refillTokens();
-    }
-
-    tokens -= 1;
-  }
-
-  function refillTokens() {
-    const now = Date.now();
-    const windowsElapsed = Math.floor((now - lastRefill) / refillMs);
-    if (windowsElapsed <= 0) {
-      return;
-    }
-
-    tokens = Math.min(maxTokens, tokens + windowsElapsed * maxTokens);
-    lastRefill += windowsElapsed * refillMs;
-  }
-}
-
-function createCachedFetcher(fetcher: FetchSitemap, cache: SitemapFetchCache): FetchSitemap {
-  return async (url, signal) => {
-    const cached = cache.get(url);
-    if (cached !== undefined) {
-      return cached;
-    }
-
-    // Cache completed responses only, so one crawl's abort cannot cancel another crawl's request.
-    const xml = await fetcher(url, signal);
-    if (!signal?.aborted && xml.length * 2 <= FETCH_CACHE_MAX_BYTES) {
-      cache.set(url, xml);
-      evictOldestCacheEntries(cache);
-    }
-    return xml;
-  };
-}
-
-function evictOldestCacheEntries(cache: SitemapFetchCache): void {
-  // Budget two bytes per UTF-16 code unit to bound retained response text.
-  let bytes = 0;
-  for (const xml of cache.values()) {
-    bytes += xml.length * 2;
-  }
-
-  for (const [url, xml] of cache) {
-    if (cache.size <= FETCH_CACHE_MAX_ENTRIES && bytes <= FETCH_CACHE_MAX_BYTES) {
-      break;
-    }
-    bytes -= xml.length * 2;
-    cache.delete(url);
-  }
-}
-
-function trackResponseBytes(xml: string, state: CrawlState): void {
-  state.responseBytes += new TextEncoder().encode(xml).byteLength;
-
-  if (state.responseBytes > state.limits.maxTotalResponseBytes) {
-    throw new Error('Crawl response budget exceeded.');
-  }
-}
-
-function assertCrawlActive(signal: AbortSignal): void {
-  if (signal.aborted) {
-    throw new Error('Crawl timeout.');
-  }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unknown error.';
-}
-
-export function countChildUrls(node: TreeNode): number {
-  if (node.type === 'url') {
-    return 1;
-  }
-
-  return node.children.reduce((total, child) => total + countChildUrls(child), 0);
 }
