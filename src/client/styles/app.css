@@ -29,9 +29,12 @@ svg { flex-shrink: 0; }
 button svg, summary svg, .icon svg { width: 16px; height: 16px; }
 a { text-decoration: none; color: inherit; }
 :focus-visible { outline: 2px solid #229b77; outline-offset: 3px; }
+#root { display: flex; flex-direction: column; min-height: 100dvh; }
 header { border-bottom: 1px solid var(--line); background: white; }
-nav, main { width: min(1120px, 92%); margin: auto; }
+nav, main { width: min(1120px, 92%); margin: 0 auto; }
 nav { height: 72px; justify-content: space-between; }
+footer { margin-top: auto; padding: 16px 0; text-align: center; color: var(--muted); font-size: 13px; }
+footer a { font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 .brand { gap: 11px; font-size: 19px; font-weight: 800; letter-spacing: -.7px; }
 .brand span { background: var(--green); border-radius: 10px; color: white; width: 35px; height: 35px; justify-content: center; }
 .subtle, summary { color: var(--muted); font-size: 13px; padding: 8px; border-radius: 6px; }

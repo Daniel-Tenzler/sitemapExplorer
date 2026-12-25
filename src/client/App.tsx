@@ -89,6 +89,9 @@ export default function App() {
         {run > 0 && <Results key={run} view={view} send={send} notify={setNotice} restored={restoring}
           hasSaved={!!saved} />}
       </main>
+      <footer>
+        Built by <a href="https://daniel-tenzler.de/" target="_blank" rel="noreferrer">Daniel Tenzler</a>
+      </footer>
       <dialog ref={help}>
         <button className="icon close" aria-label="Close" onClick={() => help.current?.close()}><X /></button>
         <h2>How it works</h2>
