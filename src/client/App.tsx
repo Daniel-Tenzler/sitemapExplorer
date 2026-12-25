@@ -84,7 +84,7 @@ export default function App() {
           <h1>Find any URL in a sitemap<span>.</span></h1>
           <p>Search across nested sitemaps, explore the tree, and export matching URLs.</p>
         </div>}
-        <SitemapForm url={url} setUrl={setUrl} running={running} idle={!run} stop={() => send({ type: 'stop' })}
+        <SitemapForm url={url} setUrl={setUrl} running={running} stop={() => send({ type: 'stop' })}
           onSubmit={(url, options) => start({ type: 'start', url, options })} />
         {run > 0 && <Results key={run} view={view} send={send} notify={setNotice} restored={restoring}
           hasSaved={!!saved} />}

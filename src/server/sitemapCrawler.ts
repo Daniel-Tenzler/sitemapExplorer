@@ -23,7 +23,7 @@ export async function crawlSitemap(url: string, options: CrawlOptions = {}, deps
   const controller = new AbortController();
   const signal = deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal;
   const timeout = setTimeout(() => controller.abort(new Error('Crawl timeout.')), limits.maxCrawlDurationMs);
-  const pace = createPacer(limits.maxRequestsPerSecond, !deps.fetcher);
+  const pace = createPacer(!deps.fetcher);
   const visited = new Set([rootUrl]);
   const root: SitemapNode = { type: 'sitemap', url: rootUrl, status: 'pending', children: [] };
   const jobs: Job[] = [{ node: root, depth: 0 }];

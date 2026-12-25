@@ -10,12 +10,12 @@ export const CRAWL_PRESETS: Record<CrawlPresetId, { label: string; description: 
   small: {
     label: 'Small',
     description: 'Quick look at compact sitemaps',
-    options: { maxDepth: 4, maxSitemaps: 50, maxUrls: 2_500, maxRequestsPerSecond: 3 },
+    options: { maxDepth: 4, maxSitemaps: 50, maxUrls: 2_500 },
   },
   standard: {
     label: 'Standard',
     description: 'Balanced crawl for most sites',
-    options: { maxDepth: 6, maxSitemaps: 75, maxUrls: 5_000, maxRequestsPerSecond: 3 },
+    options: { maxDepth: 6, maxSitemaps: 75, maxUrls: 5_000 },
   },
   deep: {
     label: 'Deep',

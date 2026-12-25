@@ -44,7 +44,6 @@ export type CrawlOptions = {
   maxSitemaps?: number;
   maxUrls?: number;
   maxCrawlDurationMs?: number;
-  maxRequestsPerSecond?: number;
   maxTotalResponseBytes?: number;
 };
 
@@ -52,7 +51,6 @@ export const CONFIGURABLE_CRAWL_OPTION_MAXIMUMS = {
   maxDepth: 8,
   maxSitemaps: 250,
   maxUrls: 500_000,
-  maxRequestsPerSecond: 3,
 };
 
 export type CrawlResult = {

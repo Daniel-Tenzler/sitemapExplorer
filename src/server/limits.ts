@@ -9,7 +9,6 @@ export type CrawlLimits = {
   maxResponseBytes: number;
   maxTotalResponseBytes: number;
   concurrency: number;
-  maxRequestsPerSecond: number;
 };
 
 export const DEFAULT_CRAWL_LIMITS: CrawlLimits = {
@@ -23,3 +22,4 @@ export const DEFAULT_CRAWL_LIMITS: CrawlLimits = {
 
 export const MAX_CRAWL_LIMITS = DEFAULT_CRAWL_LIMITS;
 export const MAX_FILE_ENTRIES = 50_000;
+export const MAX_REQUESTS_PER_SECOND_PER_HOST = 3;

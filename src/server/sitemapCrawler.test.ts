@@ -85,7 +85,7 @@ describe('crawlSitemap', () => {
     const startedAt: number[] = [];
     const crawl = crawlSitemap(
       'https://example.com/wide-index.xml',
-      { maxRequestsPerSecond: 3 },
+      {},
       {
         fetcher: async (url) => {
           startedAt.push(Date.now());

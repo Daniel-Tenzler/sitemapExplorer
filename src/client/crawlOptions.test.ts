@@ -8,22 +8,21 @@ describe('buildCrawlOptions', () => {
   });
 
   it('overrides preset limits with positive advanced field values', () => {
-    expect(buildCrawlOptions('standard', { maxDepth: '4', maxSitemaps: '25', maxUrls: '500', maxRequestsPerSecond: '2' })).toEqual({
+    expect(buildCrawlOptions('standard', { maxDepth: '4', maxSitemaps: '25', maxUrls: '500' })).toEqual({
       maxDepth: 4,
       maxSitemaps: 25,
       maxUrls: 500,
-      maxRequestsPerSecond: 2,
     });
   });
 
   it('ignores empty and invalid advanced field values', () => {
-    expect(buildCrawlOptions('deep', { maxDepth: '', maxSitemaps: '0', maxUrls: '-1', maxRequestsPerSecond: '1.5' })).toEqual(
+    expect(buildCrawlOptions('deep', { maxDepth: '', maxSitemaps: '0', maxUrls: '-1' })).toEqual(
       CRAWL_PRESETS.deep.options,
     );
   });
 
   it('ignores advanced field values above supported limits', () => {
-    expect(buildCrawlOptions('standard', { maxDepth: '9', maxSitemaps: '251', maxUrls: '500001', maxRequestsPerSecond: '4' })).toEqual(
+    expect(buildCrawlOptions('standard', { maxDepth: '9', maxSitemaps: '251', maxUrls: '500001' })).toEqual(
       CRAWL_PRESETS.standard.options,
     );
   });

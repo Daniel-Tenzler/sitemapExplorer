@@ -12,7 +12,7 @@ describe('streaming crawls', () => {
   it('follows sitemap filenames in a urlset without requesting ordinary URLs or off-host files', async () => {
     const requested: string[] = [];
     const events: CrawlEvent[] = [];
-    const result = await crawlSitemap(root, { maxRequestsPerSecond: 1000 }, {
+    const result = await crawlSitemap(root, {}, {
       fetcher: async (url) => {
         requested.push(url);
         return url === root
@@ -68,7 +68,7 @@ describe('streaming crawls', () => {
   it('shares the outbound rate across independent crawls to one hostname', async () => {
     const signal = new AbortController().signal;
     const started = performance.now();
-    await Promise.all([createPacer(3)(root, signal), createPacer(3)(root, signal)]);
+    await Promise.all([createPacer()(root, signal), createPacer()(root, signal)]);
     expect(performance.now() - started).toBeGreaterThanOrEqual(320);
   });
 

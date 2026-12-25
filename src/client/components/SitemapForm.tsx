@@ -4,19 +4,18 @@ import { CONFIGURABLE_CRAWL_OPTION_MAXIMUMS, type CrawlOptions } from '../../sha
 import { CRAWL_PRESETS, type AdvancedCrawlFields, type CrawlPresetId, buildCrawlOptions } from '../crawlOptions.js';
 
 const labels: AdvancedCrawlFields = {
-  maxDepth: 'Depth', maxSitemaps: 'Sitemaps', maxUrls: 'URLs', maxRequestsPerSecond: 'Requests / sec',
+  maxDepth: 'Depth', maxSitemaps: 'Sitemaps', maxUrls: 'URLs',
 };
 
 type Props = {
   url: string;
   setUrl: (url: string) => void;
   running: boolean;
-  idle: boolean;
   stop: () => void;
   onSubmit: (url: string, options: CrawlOptions) => void;
 };
 
-export function SitemapForm({ url, setUrl, running, idle, stop, onSubmit }: Props) {
+export function SitemapForm({ url, setUrl, running, stop, onSubmit }: Props) {
   const [preset, setPreset] = useState<CrawlPresetId>('deep');
   const [fields, setFields] = useState<Partial<AdvancedCrawlFields>>({});
   const [advanced, setAdvanced] = useState(false);
@@ -45,8 +44,6 @@ export function SitemapForm({ url, setUrl, running, idle, stop, onSubmit }: Prop
       </div>
       {error && <p role="alert">{error}</p>}
       <div className="form-meta">
-        {idle && <span>Try <button type="button" className="example"
-          onClick={() => setUrl('https://handwerk.check24.de/sitemap.xml')}>handwerk.check24.de</button></span>}
         <button type="button" aria-expanded={advanced} className="subtle" disabled={running}
           onClick={() => setAdvanced(!advanced)}><SlidersHorizontal /> Crawl settings</button>
       </div>
